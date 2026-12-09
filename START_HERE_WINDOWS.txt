@@ -1,0 +1,30 @@
+START HERE (Windows PowerShell)
+
+1) Extract the ZIP.
+2) Open two PowerShell terminals.
+
+BACKEND terminal:
+  cd path\to\virtual_teacher_mvp\backend
+  py -3.11 -m venv .venv
+  .venv\Scripts\Activate.ps1
+  pip install -r requirements.txt
+  Copy-Item .env.example .env
+  # Open .env and add GEMINI_API_KEY. You can leave it blank to run MockLLM.
+  uvicorn app.main:app --reload --port 8000
+
+FRONTEND terminal:
+  cd path\to\virtual_teacher_mvp\frontend
+  npm install
+  npm run dev
+
+3) Open http://localhost:5173
+4) Start a class. Without a Gemini key the app uses MockLLM.
+5) API docs: http://localhost:8000/docs
+
+Tavus human avatar (optional, but needed for avatar speech):
+  1. Create an Echo-mode PAL with pipeline_mode="echo" and a default_face_id.
+     See TAVUS_ECHO_SETUP.md for the exact PowerShell request.
+  2. Add TAVUS_API_KEY and TAVUS_PAL_ID to backend/.env.
+     Add TAVUS_FACE_ID if you want to override the PAL's default face.
+  3. Restart FastAPI. Start class; the room is created automatically.
+  4. Gemini remains the teacher brain; Tavus speaks the same generated text.
