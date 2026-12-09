@@ -1,0 +1,25 @@
+UPDATED CLASSROOM BUILD
+
+This update keeps one Gemini lesson session, one Tavus Echo conversation, and one shared conversation history for typed and spoken questions. It does not create a second teacher.
+
+Changed files:
+- frontend/src/App.jsx: sends Echo/interrupt events over the joined Daily room; joins one room per lesson; enables student camera/microphone; adds student self-view; improves browser microphone speech recognition and error states; spoken and typed questions use the same /ask route.
+- frontend/src/style.css: student self-view and active microphone styles.
+- backend/app/main.py: removes duplicate engine initialization.
+- backend/.env.example: documents Echo PAL and face settings.
+- TAVUS_ECHO_SETUP.md: updates the single-session voice/video architecture.
+
+SECURITY: Real .env files are intentionally not included. Keep your existing backend/.env and frontend/.env safe. In backend/.env, set TAVUS_PAL_ID to your verified Echo PAL ID pf7348021a15 and preserve your existing API keys. Remove or update any old TAVUS_PERSONA_ID entry so it does not override the Echo PAL.
+
+RUN ON WINDOWS:
+1. Back up your current project and keep backend/.env.
+2. Extract this ZIP over a clean project folder (do not delete your existing .env files).
+3. Backend: activate your virtual environment, then run `pip install -r requirements.txt` if needed and `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000` from backend.
+4. Frontend: run `npm install`, then `npm run dev` from frontend.
+5. Open the app in Google Chrome on localhost, allow camera and microphone permissions, and start a new class.
+6. Use the microphone button to speak. The browser transcribes the question and sends it to Gemini in the same session as typed chat. Tavus Echo speaks Gemini's answer.
+
+VERIFICATION IN THIS ENVIRONMENT:
+- Backend tests: 14 passed.
+- JSX syntax parse: passed.
+- Full Vite production build could not be run here because the uploaded node_modules were Windows-installed and lacked the Linux Rollup optional binary. Run `npm install` on Windows before `npm run build`.

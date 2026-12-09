@@ -84,3 +84,150 @@ async def test_primary_503_falls_back_to_second_model():
     assert answer == "fallback answer"
     assert llm.seen == ["primary-model", "primary-model", "fallback-model"]
     assert llm.last_model == "fallback-model"
+
+
+@pytest.mark.asyncio
+async def test_ask_during_teaching_and_resume():
+    e = TeacherEngine(ScriptedLLM())
+    s = await e.start("AI")
+    await e.next_chunk(s.session_id)
+    assert s.status == "TEACHING"
+
+    # Ask directly while TEACHING with spoken_chars (atomic interrupt + ask)
+    res = await e.ask(s.session_id, "What is an example?", spoken_chars=48)
+    assert res["status"] == "DOUBT"
+    assert s.pending_remainder.startswith("Second sentence")
+
+    resumed = await e.resume(s.session_id)
+    assert resumed["status"] == "RESUMING"
+    assert "Second sentence gives an example" in resumed["text"]
+
+
+@pytest.mark.asyncio
+async def test_ask_during_resuming_and_resume_again():
+    e = TeacherEngine(ScriptedLLM())
+    s = await e.start("AI")
+    await e.next_chunk(s.session_id)
+    await e.ask(s.session_id, "First doubt?", spoken_chars=48)
+    resumed = await e.resume(s.session_id)
+    assert s.status == "RESUMING"
+
+    # Ask again while RESUMING
+    res2 = await e.ask(s.session_id, "Wait, what about that?", spoken_chars=len(resumed["text"]) - 10)
+    assert res2["status"] == "DOUBT"
+    resumed2 = await e.resume(s.session_id)
+    assert resumed2["status"] == "RESUMING"
+    assert "Third sentence adds context." in resumed2["text"]
+
+
+@pytest.mark.asyncio
+async def test_ask_during_listening_and_two_followups():
+    e = TeacherEngine(ScriptedLLM())
+    s = await e.start("AI")
+    await e.next_chunk(s.session_id)
+    await e.interrupt(s.session_id, 48)
+    assert s.status == "LISTENING"
+
+    r1 = await e.ask(s.session_id, "Question 1?")
+    assert r1["status"] == "DOUBT"
+    r2 = await e.ask(s.session_id, "Question 2?")
+    assert r2["status"] == "DOUBT"
+    assert len(s.resolved_doubts) == 2
+
+    resumed = await e.resume(s.session_id)
+    assert "Second sentence gives an example" in resumed["text"]
+
+
+@pytest.mark.asyncio
+async def test_ask_while_next_is_generating_takes_priority():
+    import asyncio
+
+    class SlowNextLLM(ScriptedLLM):
+        def __init__(self):
+            super().__init__()
+            self.next_started = asyncio.Event()
+            self.allow_next_finish = asyncio.Event()
+
+        async def generate(self, prompt, *, json_mode=False):
+            if not json_mode and "Teach this segment: Process" in prompt:
+                self.next_started.set()
+                await self.allow_next_finish.wait()
+            return await super().generate(prompt, json_mode=json_mode)
+
+    llm = SlowNextLLM()
+    e = TeacherEngine(llm)
+    s = await e.start("AI")
+    await e.next_chunk(s.session_id)  # segment 0 -> TEACHING
+
+    # Start generating segment 1 (/next)
+    next_task = asyncio.create_task(e.next_chunk(s.session_id))
+    await llm.next_started.wait()
+
+    # Student asks a question while /next is still generating
+    ask_res = await e.ask(s.session_id, "Quick question during next!", spoken_chars=48)
+    assert ask_res["status"] == "DOUBT"
+    assert s.status == "DOUBT"
+
+    # Now let the slow /next finish; it must be rejected and NOT overwrite the answer
+    llm.allow_next_finish.set()
+    with pytest.raises(InvalidTransitionError):
+        await next_task
+
+    assert s.status == "DOUBT"
+    assert s.history[-1]["text"] == ask_res["answer"]
+    assert s.segment_index == 1  # segment 1 was not committed
+
+
+@pytest.mark.asyncio
+async def test_ask_while_resume_or_concurrent_ask():
+    e = TeacherEngine(ScriptedLLM())
+    s = await e.start("AI")
+    await e.next_chunk(s.session_id)
+    await e.ask(s.session_id, "Q1?", spoken_chars=48)
+    await e.resume(s.session_id)
+    assert s.status == "RESUMING"
+    # Immediate follow-up question during RESUMING
+    r2 = await e.ask(s.session_id, "Q2?", spoken_chars=10)
+    assert r2["status"] == "DOUBT"
+    resumed = await e.resume(s.session_id)
+    assert resumed["status"] == "RESUMING"
+
+
+@pytest.mark.asyncio
+async def test_failed_ask_leaves_previous_valid_state_intact():
+    class FailOnDoubtLLM(ScriptedLLM):
+        async def generate(self, prompt, *, json_mode=False):
+            if "Student doubt" in prompt:
+                raise RuntimeError("Gemini failed")
+            return await super().generate(prompt, json_mode=json_mode)
+
+    e = TeacherEngine(FailOnDoubtLLM())
+    s = await e.start("AI")
+    await e.next_chunk(s.session_id)
+    prev_history = list(s.history)
+    with pytest.raises(RuntimeError):
+        await e.ask(s.session_id, "Will this break?", spoken_chars=48)
+
+    assert s.status == "TEACHING"
+    assert s.pending_remainder == ""
+    assert s.history == prev_history
+    assert s.resolved_doubts == []
+
+
+@pytest.mark.asyncio
+async def test_non_echo_pal_rejected_on_session_start(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main as app_main
+
+    async def fake_get_pal_info(*_args, **_kwargs):
+        return {"pal_id": "pb465878d68c", "pipeline_mode": "full"}
+
+    monkeypatch.setattr(app_main, "TAVUS_API_KEY", "test-key")
+    monkeypatch.setattr(app_main, "TAVUS_PAL_ID", "pb465878d68c")
+    monkeypatch.setattr(app_main, "get_pal_info", fake_get_pal_info)
+    monkeypatch.setattr(app_main, "engine", TeacherEngine(ScriptedLLM()))
+
+    client = TestClient(app_main.app)
+    res = client.post("/session", json={"topic": "AI", "student_level": "Beginner"})
+    assert res.status_code == 400
+    assert "not 'echo' mode" in res.json()["detail"]

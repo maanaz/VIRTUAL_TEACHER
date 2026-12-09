@@ -3,7 +3,7 @@ import json
 import random
 from typing import Protocol
 
-from .config import GEMINI_API_KEY, GEMINI_MODEL, GEMINI_FALLBACK_MODEL
+from .config import GEMINI_API_KEY, GEMINI_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_TIMEOUT_SECONDS
 from .errors import TeacherBusyError
 
 
@@ -43,14 +43,20 @@ class GeminiLLM:
 
     async def _call(self, model: str, prompt: str, json_mode: bool) -> str:
         from google.genai import types
-        config = types.GenerateContentConfig(temperature=0.5)
+        kwargs: dict = {"temperature": 0.5}
         if json_mode:
-            config.response_mime_type = "application/json"
-        response = await asyncio.to_thread(
-            self.client.models.generate_content,
-            model=model,
-            contents=prompt,
-            config=config,
+            kwargs["response_mime_type"] = "application/json"
+        if "gemini-3" in model and "lite" not in model:
+            kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
+        config = types.GenerateContentConfig(**kwargs)
+        response = await asyncio.wait_for(
+            asyncio.to_thread(
+                self.client.models.generate_content,
+                model=model,
+                contents=prompt,
+                config=config,
+            ),
+            timeout=GEMINI_TIMEOUT_SECONDS,
         )
         text = (response.text or "").strip()
         if not text:
@@ -64,6 +70,10 @@ class GeminiLLM:
             for attempt in range(2):
                 try:
                     return await self._call(model, prompt, json_mode)
+                except asyncio.TimeoutError as exc:
+                    last_error = exc
+                    # Do not retry a slow timeout on the same model; fall back immediately.
+                    break
                 except Exception as exc:  # SDK exceptions vary; retry only likely transient failures.
                     last_error = exc
                     message = str(exc).lower()

@@ -28,13 +28,19 @@ Copy the returned `pal_id`. Use a face ID that already exists in your Tavus Face
 
 ## backend/.env
 
+Enter your Echo-mode PAL ID in `backend/.env`:
+
 ```env
 TAVUS_API_KEY=your_key
 TAVUS_PAL_ID=your_echo_pal_id
 TAVUS_FACE_ID=your_face_id
 ```
 
-Restart FastAPI after editing `.env`.
+Important:
+- `TAVUS_PAL_ID` MUST reference a PAL with `pipeline_mode: "echo"`.
+- If you previously set `TAVUS_PERSONA_ID` (migration alias) in `backend/.env`, update or remove it so it does not point to a `full`-mode PAL.
+- Restart FastAPI after editing `backend/.env`.
+- If `TAVUS_PAL_ID` is not in `echo` mode, `/health` reports `tavus_echo_ready: false` and `/session` returns a configuration error instead of silently falling back to browser speech.
 
 ## How it works
 
